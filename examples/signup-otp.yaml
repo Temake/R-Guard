@@ -1,0 +1,58 @@
+# Example R-Guard scenario: phone signup with SMS OTP, then an authenticated call.
+#
+#   rguard run examples/signup-otp.yaml --dry-run      # show what would be sent
+#   rguard run examples/signup-otp.yaml -n 1000 -c 100 --report report.json
+#
+# Your app must send its SMS through R-Guard (e.g. Twilio base URL = http://127.0.0.1:7878).
+
+name: phone signup with SMS OTP
+target: http://localhost:3000     # only local/private hosts unless --allow-host is given
+count: 100                        # identities = simulated users (override with -n)
+concurrency: 20                   # flows in flight at once (override with -c)
+ramp_up: 5s                       # optional: spread the starts over 5 seconds
+timeout: 30s                      # per HTTP request
+otp_wait: 30s                     # how long to wait for each code
+
+headers:                          # sent with every request
+  Content-Type: application/json
+  # X-Api-Key: "{{env.APP_API_KEY}}"   # environment variables work too
+
+vars:                             # your own variables, usable as {{password}}
+  password: "Test-Passw0rd!"
+
+steps:
+  - name: signup
+    request:
+      method: POST
+      path: /auth/signup
+      json:
+        phone: "{{phone}}"         # built-ins: phone, phone_digits, email, index, run_id
+        email: "{{email}}"         #            uuid, timestamp, random_digits, env.NAME
+        password: "{{password}}"
+    expect:
+      status: [200, 201]
+    extract:
+      user_id: json.data.id       # status | body | json | json.<path> | header.<name> | cookie.<name> | regex:<pattern>
+
+  - wait_otp: sms                 # stores the code in {{otp}}; or { channel: email, timeout: 60s, as: code }
+
+  - name: verify
+    request:
+      method: POST
+      path: /auth/verify
+      json:
+        phone: "{{phone}}"
+        code: "{{otp}}"
+    expect:
+      status: 200
+      json:
+        data.verified: true
+    extract:
+      token: json.data.token      # cookies from Set-Cookie are kept per user automatically
+
+  - name: profile
+    request:
+      method: GET
+      path: /users/{{user_id}}
+      headers:
+        Authorization: "Bearer {{token}}"

@@ -1,0 +1,87 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>R-Guard</title>
+<style>
+  :root { --bg:#f7f7f8; --fg:#1b1b1f; --muted:#6b6b76; --line:#e3e3e8; --accent:#2f5bd3; --card:#fff; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg:#141417; --fg:#ececf1; --muted:#9a9aa6; --line:#2a2a31; --accent:#7d9bff; --card:#1c1c21; }
+  }
+  * { box-sizing: border-box; }
+  body { margin:0; font:14px/1.45 system-ui, sans-serif; background:var(--bg); color:var(--fg); }
+  header { display:flex; align-items:baseline; gap:16px; padding:16px 24px; border-bottom:1px solid var(--line); }
+  h1 { font-size:18px; margin:0; }
+  .muted { color:var(--muted); }
+  main { padding:16px 24px; display:grid; gap:20px; }
+  section { background:var(--card); border:1px solid var(--line); border-radius:8px; overflow:hidden; }
+  section h2 { font-size:14px; margin:0; padding:10px 14px; border-bottom:1px solid var(--line); display:flex; justify-content:space-between; }
+  table { width:100%; border-collapse:collapse; }
+  th, td { text-align:left; padding:7px 14px; border-bottom:1px solid var(--line); vertical-align:top; }
+  th { font-weight:600; color:var(--muted); font-size:12px; }
+  td.body { max-width:520px; white-space:pre-wrap; word-break:break-word; }
+  code.otp { font-size:15px; font-weight:700; color:var(--accent); }
+  .tag { font-size:11px; padding:1px 6px; border:1px solid var(--line); border-radius:10px; }
+  button { font:inherit; padding:3px 10px; border:1px solid var(--line); background:transparent; color:var(--fg); border-radius:6px; cursor:pointer; }
+  .empty { padding:14px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>R-Guard</h1>
+  <span class="muted" id="meta">loading…</span>
+</header>
+<main>
+  <section>
+    <h2><span>Runs</span></h2>
+    <div id="runs"></div>
+  </section>
+  <section>
+    <h2><span>Latest messages</span><button id="clear">Clear messages</button></h2>
+    <div id="messages"></div>
+  </section>
+</main>
+<script>
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const time = t => new Date(t).toLocaleTimeString();
+
+async function refresh() {
+  try {
+    const [health, runs, msgs] = await Promise.all([
+      fetch('/health').then(r => r.json()),
+      fetch('/api/runs').then(r => r.json()),
+      fetch('/api/messages?limit=200').then(r => r.json()),
+    ]);
+    document.getElementById('meta').textContent =
+      `v${health.version} · ${health.runs} runs · ${health.inboxes} inboxes · messages expire after ${health.message_ttl_secs / 60} min`;
+
+    document.getElementById('runs').innerHTML = runs.runs.length
+      ? `<table><tr><th>Run</th><th>Label</th><th>Identities</th><th>Created</th><th>Expires</th><th></th></tr>${
+          runs.runs.map(r => `<tr><td><code>${esc(r.id)}</code></td><td>${esc(r.label)}</td><td>${r.count}</td>
+            <td>${time(r.created_at)}</td><td>${time(r.expires_at)}</td>
+            <td><a href="/api/runs/${esc(r.id)}/report" target="_blank">report</a></td></tr>`).join('')}</table>`
+      : '<div class="empty muted">No runs. Create one with POST /api/runs {"count": 100}</div>';
+
+    document.getElementById('messages').innerHTML = msgs.messages.length
+      ? `<table><tr><th>Time</th><th>Channel</th><th>To</th><th>From</th><th>OTP</th><th>Content</th></tr>${
+          msgs.messages.map(m => `<tr><td>${time(m.received_at)}</td>
+            <td><span class="tag">${esc(m.channel)} · ${esc(m.provider)}</span></td>
+            <td>${esc(m.to)}</td><td>${esc(m.from)}</td>
+            <td>${m.otp ? `<code class="otp">${esc(m.otp)}</code>` : '<span class="muted">–</span>'}</td>
+            <td class="body">${m.subject ? `<b>${esc(m.subject)}</b>\n` : ''}${esc(m.body.slice(0, 400))}</td></tr>`).join('')}</table>`
+      : '<div class="empty muted">No messages yet.</div>';
+  } catch (e) {
+    document.getElementById('meta').textContent = 'R-Guard is not reachable';
+  }
+}
+
+document.getElementById('clear').onclick = async () => {
+  await fetch('/api/messages', { method: 'DELETE' });
+  refresh();
+};
+refresh();
+setInterval(refresh, 2000);
+</script>
+</body>
+</html>

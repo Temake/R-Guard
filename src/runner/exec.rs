@@ -247,10 +247,14 @@ impl Flow<'_> {
         }
 
         // Extraction.
+        // `a|b|c` tries each alternative in turn; a trailing `?` makes the
+        // value optional (unset becomes an empty string instead of a failure).
         for (var, expr) in &step.extract {
-            let value = self.eval(expr, status, &headers, &body, json.as_ref());
+            let (alternatives, optional) = super::scenario::split_extract(expr);
+            let value = alternatives.iter().find_map(|e| self.eval(e, status, &headers, &body, json.as_ref()));
             match value {
                 Some(v) => self.vars.set(var.clone(), v),
+                None if optional => self.vars.set(var.clone(), Value::Null),
                 None => return Err(fail(format!("could not extract `{var}` from {expr}"))),
             }
         }

@@ -257,7 +257,8 @@ pub const BUILTINS: &[&str] = &["phone", "phone_digits", "email", "index", "run_
 
 const METHODS: &[&str] = &["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"];
 
-pub const EXTRACT_FORMS: &str = "status, body, json, json.<path>, header.<name>, cookie.<name>, regex:<pattern>";
+pub const EXTRACT_FORMS: &str =
+    "status, body, json, json.<path>, header.<name>, cookie.<name>, regex:<pattern>; alternatives a|b, optional with a trailing ?";
 
 impl Scenario {
     pub fn request_timeout(&self) -> Duration {
@@ -389,7 +390,30 @@ fn check_refs(at: &str, refs: &[String], defined: &[String], errs: &mut Vec<Stri
     }
 }
 
+/// Splits an extraction expression into its `|` alternatives and whether it
+/// ends in `?` (optional). A `regex:` expression is never split, since `|` is
+/// part of regex syntax.
+pub fn split_extract(expr: &str) -> (Vec<&str>, bool) {
+    let expr = expr.trim();
+    let (expr, optional) = match expr.strip_suffix('?') {
+        Some(e) if !expr.starts_with("regex:") => (e, true),
+        _ => (expr, false),
+    };
+    if expr.starts_with("regex:") {
+        return (vec![expr], optional);
+    }
+    (expr.split('|').map(str::trim).filter(|s| !s.is_empty()).collect(), optional)
+}
+
 fn check_extract(expr: &str) -> Result<(), String> {
+    let (alternatives, _) = split_extract(expr);
+    if alternatives.is_empty() {
+        return Err("empty expression".into());
+    }
+    alternatives.into_iter().try_for_each(check_one_extract)
+}
+
+fn check_one_extract(expr: &str) -> Result<(), String> {
     let ok = matches!(expr, "status" | "body" | "json")
         || expr.starts_with("json.")
         || expr.starts_with("header.")
@@ -505,6 +529,15 @@ steps:
         .unwrap();
         let errs = s.validate(&[]).unwrap_err();
         assert_eq!(errs.len(), 4, "{errs:?}");
+    }
+
+    #[test]
+    fn extract_alternatives_and_optional() {
+        assert_eq!(split_extract("json.a | json.b?"), (vec!["json.a", "json.b"], true));
+        assert_eq!(split_extract("json.token"), (vec!["json.token"], false));
+        assert_eq!(split_extract("regex:a|b"), (vec!["regex:a|b"], false));
+        assert!(check_extract("json.a|nope.b").is_err());
+        assert!(check_extract("json.a|header.x?").is_ok());
     }
 
     #[test]

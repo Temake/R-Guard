@@ -8,7 +8,7 @@ A local catcher for one-time codes (OTP) sent by SMS and email, built for **bulk
 - Every message is **deleted 10 minutes** after it arrives. Runs are deleted after 60 minutes.
 - No API key. It listens on `127.0.0.1` by default for that reason.
 
-> Status: phase A (message catcher) and phase B (`rguard run`, bulk scenario runner). Next: C, endpoint discovery (OpenAPI import and code scanning for NestJS, FastAPI and Express) that writes scenarios for you.
+> Status: phase A (message catcher), phase B (`rguard run`, bulk scenario runner) and phase C (`rguard discover`, writes scenarios from your NestJS / FastAPI / Express code or OpenAPI spec).
 
 ## Run it
 
@@ -153,6 +153,48 @@ When flows fail, they are grouped by step and reason, with sample identities and
 **Safety:** the target must be localhost or a private network (`10.*`, `192.168.*`, `*.local`, `*.test`, ...). For your own staging server, pass `--allow-host staging.myapp.com`.
 
 **Exit codes for CI:** `0` all flows passed, `1` some failed, `2` invalid scenario or options, `3` R-Guard could not start or be reached. Ctrl-C stops early and still prints the report.
+
+## Let R-Guard write the scenario: `rguard discover`
+
+Point it at your project folder, an OpenAPI/Swagger file, or your running app. It reads the code locally (nothing is uploaded), finds your endpoints, request fields, validation rules and which routes need a login, picks out the OTP flow, and writes a scenario with test data that passes your validators.
+
+```sh
+rguard discover ./my-api                       # NestJS, FastAPI or Express project folder
+rguard discover openapi.yaml                   # an OpenAPI 3 / Swagger 2 file
+rguard discover http://localhost:8000          # a running app: reads /openapi.json, /api-json, /v3/api-docs, ...
+```
+
+```
+Found: fastapi (5 endpoints)
+  GET    /health
+  POST   /api/v1/auth/signup                           {phone, email, password, full_name?, plan?, accept_terms}
+  POST   /api/v1/auth/verify/{user_id}                 {code}
+  GET    /api/v1/users/me                        auth
+  GET    /api/v1/users/{user_id}                 auth
+
+Flow:
+  1. signup                POST /api/v1/auth/signup
+  2. verify OTP            wait for sms code
+  3. verify OTP            POST /api/v1/auth/verify/{user_id}
+  4. authenticated check   GET /api/v1/users/me
+
+Wrote rguard.yaml (target http://localhost:8765). Next:
+  rguard run rguard.yaml --dry-run
+  rguard run rguard.yaml
+```
+
+What it understands:
+
+| | Routes | Request fields and rules | Login required |
+|---|---|---|---|
+| **NestJS** | `@Controller` + `@Get/@Post/...`, `setGlobalPrefix` | DTO classes with class-validator (`@IsEmail`, `@IsPhoneNumber`, `@Length`, `@Matches`, `@IsEnum`, ...), `@ApiProperty({ example })`, `PartialType/PickType/OmitType`, nested DTOs | `@UseGuards(...)` on the method or class, global `APP_GUARD`, `@Public()` |
+| **FastAPI** | `@router.post(...)`, `APIRouter(prefix=...)`, `include_router(..., prefix=...)` across files | Pydantic models (`Field`, `constr`, `Annotated`, `Literal`, `Optional`, enums, inheritance), `Form(...)`, `Query(...)` | `Depends(get_current_user)` and similar, router `dependencies=[...]` |
+| **Express** | `app.get/post(...)`, `Router()`, `app.use('/prefix', router)` across files, `router.route()` | zod, Joi and express-validator schemas, `req.body` usage in the handler (also in controller files) | auth middleware on the route, the mount, or `router.use(auth)` |
+| **OpenAPI / Swagger** | `paths`, `servers` / `basePath` | JSON Schema with `$ref`, `allOf`, `enum`, lengths, patterns, examples | `security` |
+
+Test data: phone, email and code fields use `{{phone}}`, `{{email}}` and `{{otp}}`; usernames are unique per user; passwords are strong; other fields get values that satisfy their type, format, enum, length, range, simple patterns and examples. Optional fields are left out unless they look identity-related. IDs returned by signup (`userId`, ...) are passed on to later steps, and the token from the verify response is used for the authenticated check.
+
+When the guess is wrong, pick the endpoints yourself: `--signup "POST /auth/register" --send-otp "POST /auth/otp" --verify "POST /auth/otp/verify" --me "GET /users/me"`. `--json` prints everything that was found, for tooling. The file it writes is a normal scenario: edit it freely.
 
 ## Example: 500 parallel signups from your own test code (Python)
 

@@ -128,6 +128,9 @@ pub struct MachineStats {
     /// Times new flows were held back to keep the machine responsive.
     pub pauses: u32,
     pub paused_ms: u64,
+    /// Number of once-a-second readings behind these figures. Runs shorter
+    /// than a second have none, and then no machine figures are reported.
+    pub samples: u32,
 }
 
 #[derive(Debug, Serialize)]

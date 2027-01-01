@@ -181,6 +181,7 @@ impl ResourceGuard {
                 s.cpu_avg_pct = (cpu_sum / f64::from(samples)) as f32;
                 s.cpu_busy_share = busy as f32 / samples as f32;
                 s.free_memory_min_mb = s.free_memory_min_mb.min(free_mb);
+                s.samples = samples;
                 s.rguard_memory_peak_mb = s.rguard_memory_peak_mb.max(mine_mb);
                 if now_paused && !was_paused {
                     s.pauses += 1;

@@ -25,8 +25,8 @@ pub fn strip_c_comments(src: &str) -> String {
                     }
                     i += 1;
                 }
-                for j in i..(i + 2).min(b.len()) {
-                    out[j] = b' ';
+                for c in out.iter_mut().take((i + 2).min(b.len())).skip(i) {
+                    *c = b' ';
                 }
                 i += 2;
             }

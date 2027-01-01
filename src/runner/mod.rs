@@ -355,7 +355,9 @@ pub async fn run(opts: RunOptions) -> Result<Option<Report>, RunError> {
             started_at,
             duration_ms: t0.elapsed().as_millis() as u64,
             stopped_reason,
-            machine: Some(machine).filter(|m| m.total_memory_mb > 0),
+            // No readings (run shorter than a second, or no system info): report nothing
+            // rather than placeholder values.
+            machine: Some(machine).filter(|m| m.samples > 0),
             flows_file: flows_file.as_ref().map(|p| p.display().to_string()),
             rate_per_sec: sc.rate,
         },

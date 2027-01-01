@@ -276,6 +276,11 @@ async fn rate_limit_spaces_requests() {
     );
     let report = runner::run(opts(path, &rg)).await.unwrap().unwrap();
     assert_eq!(report.flows_ok, 20);
+    // Machine figures are either absent (run shorter than the guard's first
+    // reading) or real: never placeholder values.
+    if let Some(m) = &report.machine {
+        assert!(m.samples > 0 && m.free_memory_min_mb <= m.total_memory_mb, "{m:?}");
+    }
     // 20 requests at 50/s take at least ~380 ms.
     assert!(report.duration_ms >= 370, "{} ms", report.duration_ms);
     assert_eq!(report.rate_per_sec, Some(50.0));

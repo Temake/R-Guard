@@ -346,10 +346,9 @@ impl Project<'_> {
         // A bare identifier: an array of validators or a schema variable.
         if ident_at(m, 0) == m
             && let Some(def) = self.var_def(f, m)
+            && def.starts_with('[')
         {
-            if def.starts_with('[') {
-                self.schema_from_middleware(f, &def, out);
-            }
+            self.schema_from_middleware(f, &def, out);
         }
     }
 

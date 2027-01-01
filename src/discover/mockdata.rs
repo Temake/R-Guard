@@ -200,11 +200,9 @@ pub fn from_pattern(p: &str) -> Option<String> {
         } else if let Some(r) = rest.strip_prefix("[A-Za-z0-9]").or_else(|| rest.strip_prefix("[a-zA-Z0-9]")).or_else(|| rest.strip_prefix(r"\w")) {
             rest = r;
             ('a', 1)
-        } else if let Some(r) = rest.strip_prefix(r"\+").or_else(|| rest.strip_prefix(r"\+?")) {
-            rest = r;
-            ('+', 1)
         } else {
-            return None;
+            rest = rest.strip_prefix(r"\+")?;
+            ('+', 1)
         };
         let mut count = len;
         if let Some(r) = rest.strip_prefix('{') {

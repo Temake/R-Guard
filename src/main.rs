@@ -136,12 +136,33 @@ struct RunArgs {
     #[arg(short = 'c', long)]
     concurrency: Option<usize>,
 
+    /// At most this many requests per second to your app (across all flows).
+    #[arg(long, value_name = "PER_SEC")]
+    rate: Option<f64>,
+
+    /// Stop after this many flows in a row fail (default 50; 0 = never stop).
+    #[arg(long, value_name = "N")]
+    stop_after_failures: Option<usize>,
+
+    /// Run very high concurrency (above 500) without asking.
+    #[arg(short, long)]
+    yes: bool,
+
+    /// Do not hold back new flows when this machine runs low on CPU or memory.
+    #[arg(long)]
+    no_guard: bool,
+
+    /// Keep normal process priority (by default R-Guard runs below normal
+    /// so your desktop and app stay responsive).
+    #[arg(long)]
+    normal_priority: bool,
+
     /// Allow a target host that is not local or private (your own staging server).
     /// Repeat for several hosts.
     #[arg(long = "allow-host", value_name = "HOST")]
     allow_hosts: Vec<String>,
 
-    /// Write the full JSON report (every flow and step) to this file.
+    /// Write the JSON report to this file, and every flow to <name>.flows.jsonl next to it.
     #[arg(long, value_name = "FILE")]
     report: Option<PathBuf>,
 
@@ -261,12 +282,17 @@ async fn run(args: RunArgs) -> ExitCode {
         scenario: args.scenario,
         count: args.count,
         concurrency: args.concurrency,
+        rate: args.rate,
+        stop_after_failures: args.stop_after_failures,
         allow_hosts: args.allow_hosts,
         report: args.report,
         dry_run: args.dry_run,
         server: args.server,
         serve,
         quiet: args.quiet,
+        yes: args.yes,
+        no_guard: args.no_guard,
+        normal_priority: args.normal_priority,
     };
     match runner::run(opts).await {
         Ok(None) => ExitCode::SUCCESS,

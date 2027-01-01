@@ -59,8 +59,17 @@ pub struct Scenario {
     pub count: usize,
     #[serde(default = "ten")]
     pub concurrency: usize,
-    /// Spread the start of the flows over this long instead of starting at once.
+    /// Reach full concurrency gradually over this long. Default: none for
+    /// up to 50 concurrent flows, then 1 s per 50 flows (at most 30 s).
     pub ramp_up: Option<Dur>,
+    /// At most this many HTTP requests per second to the app, across all flows.
+    pub rate: Option<f64>,
+    /// Stop the run when this many flows in a row have failed (the app is
+    /// probably down). Default 50; 0 never stops.
+    pub stop_after_failures: Option<usize>,
+    /// Hold back new flows while this machine is out of CPU or memory.
+    #[serde(default)]
+    pub guard: GuardSpec,
     /// Per-request timeout (default 30s).
     pub timeout: Option<Dur>,
     /// Default time to wait for an OTP (default 30s).
@@ -72,6 +81,19 @@ pub struct Scenario {
     #[serde(default)]
     pub vars: serde_json::Map<String, Value>,
     pub steps: Vec<Step>,
+}
+
+/// `guard:` settings; see [`super::limits::GuardConfig`] for the defaults.
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GuardSpec {
+    pub enabled: Option<bool>,
+    /// CPU percentage (whole machine) above which new flows wait. Default 90.
+    pub max_cpu: Option<f32>,
+    /// Free memory below which new flows wait. Default: 512 MB or 5% of RAM.
+    pub min_free_memory_mb: Option<u64>,
+    /// Stop the run if new flows have waited this long without a break. Default 60s.
+    pub max_pause: Option<Dur>,
 }
 
 fn one() -> usize {
@@ -269,6 +291,20 @@ impl Scenario {
         self.otp_wait.map_or(Duration::from_secs(30), |d| d.0)
     }
 
+    /// The ramp-up actually used: the configured one, or a default that
+    /// grows with concurrency so big runs do not start all at once.
+    pub fn effective_ramp_up(&self) -> Duration {
+        match self.ramp_up {
+            Some(d) => d.0,
+            None if self.concurrency > 50 => Duration::from_secs_f64((self.concurrency as f64 / 50.0).min(30.0)),
+            None => Duration::ZERO,
+        }
+    }
+
+    pub fn stop_after(&self) -> usize {
+        self.stop_after_failures.unwrap_or(50)
+    }
+
     /// Checks everything that can be checked before sending a request.
     pub fn validate(&self, allow_hosts: &[String]) -> Result<(), Vec<String>> {
         let mut errs = Vec::new();
@@ -292,6 +328,12 @@ impl Scenario {
         }
         if self.steps.is_empty() {
             errs.push("steps: at least one step is required".into());
+        }
+        if self.rate.is_some_and(|r| !(r > 0.0 && r.is_finite())) {
+            errs.push("rate must be a positive number of requests per second".into());
+        }
+        if self.guard.max_cpu.is_some_and(|c| !(10.0..=100.0).contains(&c)) {
+            errs.push("guard.max_cpu must be between 10 and 100".into());
         }
 
         let mut defined: Vec<String> = BUILTINS.iter().map(|s| s.to_string()).collect();

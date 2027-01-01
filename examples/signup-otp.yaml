@@ -9,7 +9,10 @@ name: phone signup with SMS OTP
 target: http://localhost:3000     # only local/private hosts unless --allow-host is given
 count: 100                        # identities = simulated users (override with -n)
 concurrency: 20                   # flows in flight at once (override with -c)
-ramp_up: 5s                       # optional: spread the starts over 5 seconds
+ramp_up: 5s                       # optional: reach full concurrency over 5 seconds
+# rate: 50                        # optional: at most 50 requests/second to your app
+# stop_after_failures: 50         # stop when this many flows in a row fail (default 50)
+# guard: { max_cpu: 90 }          # hold back new flows while this machine is overloaded
 timeout: 30s                      # per HTTP request
 otp_wait: 30s                     # how long to wait for each code
 

@@ -152,7 +152,21 @@ When flows fail, they are grouped by step and reason, with sample identities and
 
 **Safety:** the target must be localhost or a private network (`10.*`, `192.168.*`, `*.local`, `*.test`, ...). For your own staging server, pass `--allow-host staging.myapp.com`.
 
-**Exit codes for CI:** `0` all flows passed, `1` some failed, `2` invalid scenario or options, `3` R-Guard could not start or be reached. Ctrl-C stops early and still prints the report.
+**Protecting the machine it runs on.** Bulk runs usually share one computer with your app and its database, so R-Guard looks after it:
+
+| | Default | Change it |
+|---|---|---|
+| **Holds back new flows when the machine is overloaded:** CPU at or above 90% (3-second average) or free memory below 512 MB / 5% of RAM. Flows already running continue; new ones wait until it recovers. If that lasts 60 s, the run stops and says why | on | `guard: { max_cpu: 80, min_free_memory_mb: 1024, max_pause: 2m }`, or `--no-guard` |
+| **Request rate limit** across all flows | none | `rate: 50` (requests/second) or `--rate 50` |
+| **Gradual start:** reaches full concurrency over 1 s per 50 flows (max 30 s) | on above 50 concurrent | `ramp_up: 10s`, or `ramp_up: 0` |
+| **Stops when the app looks down:** after N flows in a row fail | 50 | `stop_after_failures: 20`, `--stop-after-failures 0` to never stop |
+| **Asks before very high concurrency** (above 500); non-interactive or `--quiet` runs need `--yes` | on | `--yes` |
+| **Runs below normal priority** so your desktop, editor and app stay responsive | on | `--normal-priority` |
+| **Flat memory:** results are folded into totals as flows finish; with `--report report.json`, every flow is streamed to `report.flows.jsonl` instead of kept in memory | always | |
+
+The report also says how busy the machine was (CPU average and peak, lowest free memory, R-Guard's own memory, how long new flows were held back), and warns when the CPU was saturated for most of the run, because then slow timings may come from the machine rather than your app. Measured on a 4-thread laptop: 2,000 users at concurrency 200 used **38 MB** in R-Guard; the CPU, shared with the app, was the limit. For heavier load, run R-Guard in Docker with `--cpus`/`--memory` limits, against a staging server (`--allow-host`), or on a CI machine.
+
+**Exit codes for CI:** `0` all flows passed, `1` some failed or the run was stopped early, `2` invalid scenario or options (or a big run without `--yes`), `3` R-Guard could not start or be reached. Ctrl-C stops early and still prints the report.
 
 ## Let R-Guard write the scenario: `rguard discover`
 

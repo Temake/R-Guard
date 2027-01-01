@@ -120,12 +120,18 @@ fn opts(scenario: PathBuf, server: &r_guard::Server) -> RunOptions {
         scenario,
         count: None,
         concurrency: None,
+        rate: None,
+        stop_after_failures: None,
         allow_hosts: vec![],
         report: None,
         dry_run: false,
         server: Some(server.http_url()),
         serve: Config::default(),
         quiet: true,
+        yes: false,
+        // Tests share a busy machine; the guard is tested on its own.
+        no_guard: true,
+        normal_priority: true,
     }
 }
 
@@ -183,9 +189,13 @@ async fn bulk_scenario_with_failures_is_reported() {
     assert!(f.sample_detail.as_deref().unwrap().contains("db timeout"));
     assert_eq!(report.otp_delivery.as_ref().unwrap().count, 180);
 
-    let saved: Value = serde_json::from_str(&std::fs::read_to_string(report_path).unwrap()).unwrap();
-    assert_eq!(saved["flows"].as_array().unwrap().len(), 200);
+    let saved: Value = serde_json::from_str(&std::fs::read_to_string(&report_path).unwrap()).unwrap();
     assert_eq!(saved["flows_ok"], 180);
+    // Per-flow detail is streamed to <report>.flows.jsonl instead of kept in memory.
+    let flows = std::fs::read_to_string(report_path.with_file_name("report.flows.jsonl")).unwrap();
+    assert_eq!(flows.lines().count(), 200);
+    let first: Value = serde_json::from_str(flows.lines().next().unwrap()).unwrap();
+    assert!(first["index"].is_u64() && first["steps"].is_array());
 }
 
 #[tokio::test]
@@ -239,4 +249,44 @@ async fn unreachable_app_is_a_connection_failure() {
     let report = runner::run(opts(path, &rg)).await.unwrap().unwrap();
     assert_eq!(report.flows_failed, 2);
     assert_eq!(report.failures[0].reason, "connection failed");
+}
+
+#[tokio::test]
+async fn stops_after_consecutive_failures() {
+    let rg = start_rguard().await;
+    let path = write_scenario(
+        "down2.yaml",
+        "target: http://127.0.0.1:9\ncount: 500\nconcurrency: 5\ntimeout: 15s\nsteps:\n  - request: { path: /health }\n",
+    );
+    let mut o = opts(path, &rg);
+    o.stop_after_failures = Some(10);
+    let report = runner::run(o).await.unwrap().unwrap();
+    assert!(report.interrupted);
+    assert!(report.stopped_reason.as_deref().unwrap().contains("in a row failed"), "{:?}", report.stopped_reason);
+    assert!(report.flows_completed >= 10 && report.flows_completed < 50, "{}", report.flows_completed);
+}
+
+#[tokio::test]
+async fn rate_limit_spaces_requests() {
+    let rg = start_rguard().await;
+    let target = start_app(rg.http_url()).await;
+    let path = write_scenario(
+        "rate.yaml",
+        &format!("target: {target}\ncount: 20\nconcurrency: 20\nrate: 50\nsteps:\n  - request: {{ path: /me }}\n    expect: {{ status: 401 }}\n"),
+    );
+    let report = runner::run(opts(path, &rg)).await.unwrap().unwrap();
+    assert_eq!(report.flows_ok, 20);
+    // 20 requests at 50/s take at least ~380 ms.
+    assert!(report.duration_ms >= 370, "{} ms", report.duration_ms);
+    assert_eq!(report.rate_per_sec, Some(50.0));
+}
+
+#[tokio::test]
+async fn very_high_concurrency_needs_yes() {
+    let rg = start_rguard().await;
+    let path = write_scenario("big.yaml", "target: http://127.0.0.1:9\ncount: 1000\nconcurrency: 600\nsteps:\n  - request: { path: /x }\n");
+    let err = runner::run(opts(path, &rg)).await.unwrap_err();
+    let RunError::Config(msg) = err else { panic!("expected config error") };
+    assert!(msg.contains("--yes"), "{msg}");
+    assert_eq!(rg.store.counts(), (0, 0), "nothing started");
 }

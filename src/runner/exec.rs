@@ -25,6 +25,8 @@ pub struct Shared {
     pub client: reqwest::Client,
     pub run_id: String,
     pub allow_hosts: Vec<String>,
+    /// Shared request-rate limit (`rate:`), if any.
+    pub limiter: Option<super::limits::RateLimiter>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -106,6 +108,13 @@ pub async fn run_flow(sh: &Shared, ident: Identity) -> FlowResult {
     let mut ok = true;
 
     for (i, step) in sh.scenario.steps.iter().enumerate() {
+        // Wait for a rate-limit slot before timing, so throttling does not
+        // show up as app latency.
+        if step.kind() == StepKind::Request
+            && let Some(l) = &sh.limiter
+        {
+            l.acquire().await;
+        }
         let t0 = Instant::now();
         let result = match step.kind() {
             StepKind::Request => flow.request(step, step.request.as_ref().expect("validated")).await,

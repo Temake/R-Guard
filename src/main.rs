@@ -2,7 +2,9 @@ use std::{net::SocketAddr, path::PathBuf, process::ExitCode, time::Duration};
 
 use clap::{Args, Parser, Subcommand};
 use r_guard::{
-    Config, StoreConfig, parse_duration,
+    Config, StoreConfig,
+    discover::{self, Overrides},
+    parse_duration,
     phone::PhoneScheme,
     runner::{self, RunError, RunOptions},
 };
@@ -29,6 +31,52 @@ enum Command {
     Serve(ServeArgs),
     /// Run a scenario: N concurrent OTP flows against your app, then a report.
     Run(RunArgs),
+    /// Read your app (NestJS / FastAPI / Express code, or an OpenAPI spec)
+    /// and write a scenario for it. Nothing is uploaded anywhere.
+    Discover(DiscoverArgs),
+}
+
+#[derive(Args, Debug)]
+struct DiscoverArgs {
+    /// Project folder, OpenAPI/Swagger file, or URL of the running app
+    /// (e.g. http://localhost:8000 to read its /openapi.json).
+    source: String,
+
+    /// Where to write the scenario.
+    #[arg(short, long, default_value = "rguard.yaml")]
+    out: PathBuf,
+
+    /// Overwrite --out if it exists.
+    #[arg(long)]
+    force: bool,
+
+    /// Base URL of the app (default: guessed from the code or spec).
+    #[arg(long)]
+    target: Option<String>,
+
+    /// Print everything that was found as JSON instead of writing a scenario.
+    #[arg(long)]
+    json: bool,
+
+    /// Use this endpoint to sign up, e.g. "POST /api/auth/register".
+    #[arg(long, value_name = "ENDPOINT")]
+    signup: Option<String>,
+
+    /// Use this endpoint to send the OTP, e.g. "POST /auth/otp/send".
+    #[arg(long, value_name = "ENDPOINT")]
+    send_otp: Option<String>,
+
+    /// Use this endpoint to verify the OTP.
+    #[arg(long, value_name = "ENDPOINT")]
+    verify: Option<String>,
+
+    /// Use this endpoint to check that login worked, e.g. "GET /users/me".
+    #[arg(long, value_name = "ENDPOINT")]
+    me: Option<String>,
+
+    /// Allow reading the spec from a host that is not local or private.
+    #[arg(long = "allow-host", value_name = "HOST")]
+    allow_hosts: Vec<String>,
 }
 
 #[derive(Args, Debug, Clone)]
@@ -88,12 +136,33 @@ struct RunArgs {
     #[arg(short = 'c', long)]
     concurrency: Option<usize>,
 
+    /// At most this many requests per second to your app (across all flows).
+    #[arg(long, value_name = "PER_SEC")]
+    rate: Option<f64>,
+
+    /// Stop after this many flows in a row fail (default 50; 0 = never stop).
+    #[arg(long, value_name = "N")]
+    stop_after_failures: Option<usize>,
+
+    /// Run very high concurrency (above 500) without asking.
+    #[arg(short, long)]
+    yes: bool,
+
+    /// Do not hold back new flows when this machine runs low on CPU or memory.
+    #[arg(long)]
+    no_guard: bool,
+
+    /// Keep normal process priority (by default R-Guard runs below normal
+    /// so your desktop and app stay responsive).
+    #[arg(long)]
+    normal_priority: bool,
+
     /// Allow a target host that is not local or private (your own staging server).
     /// Repeat for several hosts.
     #[arg(long = "allow-host", value_name = "HOST")]
     allow_hosts: Vec<String>,
 
-    /// Write the full JSON report (every flow and step) to this file.
+    /// Write the JSON report to this file, and every flow to <name>.flows.jsonl next to it.
     #[arg(long, value_name = "FILE")]
     report: Option<PathBuf>,
 
@@ -155,6 +224,7 @@ async fn main() -> ExitCode {
     match cli.command {
         Some(Command::Run(args)) => run(args).await,
         Some(Command::Serve(args)) => serve(args).await,
+        Some(Command::Discover(args)) => discover_cmd(args).await,
         None => serve(cli.serve).await,
     }
 }
@@ -212,12 +282,17 @@ async fn run(args: RunArgs) -> ExitCode {
         scenario: args.scenario,
         count: args.count,
         concurrency: args.concurrency,
+        rate: args.rate,
+        stop_after_failures: args.stop_after_failures,
         allow_hosts: args.allow_hosts,
         report: args.report,
         dry_run: args.dry_run,
         server: args.server,
         serve,
         quiet: args.quiet,
+        yes: args.yes,
+        no_guard: args.no_guard,
+        normal_priority: args.normal_priority,
     };
     match runner::run(opts).await {
         Ok(None) => ExitCode::SUCCESS,
@@ -232,4 +307,57 @@ async fn run(args: RunArgs) -> ExitCode {
             ExitCode::from(3)
         }
     }
+}
+
+/// Exit codes: 0 scenario written, 2 nothing usable found or bad options.
+async fn discover_cmd(args: DiscoverArgs) -> ExitCode {
+    let d = match discover::discover(&args.source, &args.allow_hosts).await {
+        Ok(d) => d,
+        Err(e) => {
+            eprintln!("error: {e}");
+            return ExitCode::from(2);
+        }
+    };
+    if args.json {
+        println!("{}", serde_json::to_string_pretty(&discover::generate::roles_json(&d)).unwrap_or_default());
+        return ExitCode::SUCCESS;
+    }
+    discover::print_summary(&d);
+    if d.endpoints.is_empty() {
+        return ExitCode::from(2);
+    }
+
+    let target = args.target.clone().or_else(|| d.target.clone()).unwrap_or_else(|| "http://localhost:3000".into());
+    let over = Overrides { signup: args.signup, send_otp: args.send_otp, verify: args.verify, me: args.me };
+    let generated = match discover::generate::generate(&d, &target, &args.source, &over) {
+        Ok(g) => g,
+        Err(e) => {
+            eprintln!("
+error: {e}");
+            return ExitCode::from(2);
+        }
+    };
+
+    println!("
+Flow:");
+    for (i, (role, label)) in generated.flow.iter().enumerate() {
+        println!("  {}. {:<22}{label}", i + 1, role.label());
+    }
+    for n in &generated.notes {
+        println!("  check: {n}");
+    }
+    if args.out.exists() && !args.force {
+        eprintln!("
+error: {} already exists (use --force to overwrite, or -o another file)", args.out.display());
+        return ExitCode::from(2);
+    }
+    if let Err(e) = std::fs::write(&args.out, &generated.yaml) {
+        eprintln!("error: cannot write {}: {e}", args.out.display());
+        return ExitCode::from(3);
+    }
+    println!("
+Wrote {} (target {target}). Next:", args.out.display());
+    println!("  rguard run {} --dry-run", args.out.display());
+    println!("  rguard run {}", args.out.display());
+    ExitCode::SUCCESS
 }

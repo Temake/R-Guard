@@ -6,6 +6,7 @@
 //! * Tests wait for codes over a REST API; everything expires after a TTL.
 
 pub mod api;
+pub mod discover;
 pub mod otp;
 pub mod phone;
 pub mod providers;

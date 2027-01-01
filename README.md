@@ -1,5 +1,7 @@
 # R-Guard
 
+[![CI](https://github.com/Temake/R-Guard/actions/workflows/ci.yml/badge.svg)](https://github.com/Temake/R-Guard/actions/workflows/ci.yml)
+
 A local catcher for one-time codes (OTP) sent by SMS and email, built for **bulk testing** of apps and APIs that log users in with codes.
 
 - Creates **N fictional phone numbers and emails at once** (a *run*), one per simulated user.
@@ -8,9 +10,11 @@ A local catcher for one-time codes (OTP) sent by SMS and email, built for **bulk
 - Every message is **deleted 10 minutes** after it arrives. Runs are deleted after 60 minutes.
 - No API key. It listens on `127.0.0.1` by default for that reason.
 
-> Status: phase A (message catcher) and phase B (`rguard run`, bulk scenario runner). Next: C, endpoint discovery (OpenAPI import and code scanning for NestJS, FastAPI and Express) that writes scenarios for you.
+> Status: phase A (message catcher), phase B (`rguard run`, bulk scenario runner) and phase C (`rguard discover`, writes scenarios from your NestJS / FastAPI / Express code or OpenAPI spec).
 
 ## Run it
+
+Prebuilt binaries for Linux, Windows and macOS are attached to each [release](https://github.com/Temake/R-Guard/releases), and to every CI run under **Artifacts** (Actions → Builds). Or build from source:
 
 ```sh
 cargo run --release --bin rguard
@@ -152,7 +156,63 @@ When flows fail, they are grouped by step and reason, with sample identities and
 
 **Safety:** the target must be localhost or a private network (`10.*`, `192.168.*`, `*.local`, `*.test`, ...). For your own staging server, pass `--allow-host staging.myapp.com`.
 
-**Exit codes for CI:** `0` all flows passed, `1` some failed, `2` invalid scenario or options, `3` R-Guard could not start or be reached. Ctrl-C stops early and still prints the report.
+**Protecting the machine it runs on.** Bulk runs usually share one computer with your app and its database, so R-Guard looks after it:
+
+| | Default | Change it |
+|---|---|---|
+| **Holds back new flows when the machine is overloaded:** CPU at or above 90% (3-second average) or free memory below 512 MB / 5% of RAM. Flows already running continue; new ones wait until it recovers. If that lasts 60 s, the run stops and says why | on | `guard: { max_cpu: 80, min_free_memory_mb: 1024, max_pause: 2m }`, or `--no-guard` |
+| **Request rate limit** across all flows | none | `rate: 50` (requests/second) or `--rate 50` |
+| **Gradual start:** reaches full concurrency over 1 s per 50 flows (max 30 s) | on above 50 concurrent | `ramp_up: 10s`, or `ramp_up: 0` |
+| **Stops when the app looks down:** after N flows in a row fail | 50 | `stop_after_failures: 20`, `--stop-after-failures 0` to never stop |
+| **Asks before very high concurrency** (above 500); non-interactive or `--quiet` runs need `--yes` | on | `--yes` |
+| **Runs below normal priority** so your desktop, editor and app stay responsive | on | `--normal-priority` |
+| **Flat memory:** results are folded into totals as flows finish; with `--report report.json`, every flow is streamed to `report.flows.jsonl` instead of kept in memory | always | |
+
+The report also says how busy the machine was (CPU average and peak, lowest free memory, R-Guard's own memory, how long new flows were held back), and warns when the CPU was saturated for most of the run, because then slow timings may come from the machine rather than your app. Measured on a 4-thread laptop: 2,000 users at concurrency 200 used **38 MB** in R-Guard; the CPU, shared with the app, was the limit. For heavier load, run R-Guard in Docker with `--cpus`/`--memory` limits, against a staging server (`--allow-host`), or on a CI machine.
+
+**Exit codes for CI:** `0` all flows passed, `1` some failed or the run was stopped early, `2` invalid scenario or options (or a big run without `--yes`), `3` R-Guard could not start or be reached. Ctrl-C stops early and still prints the report.
+
+## Let R-Guard write the scenario: `rguard discover`
+
+Point it at your project folder, an OpenAPI/Swagger file, or your running app. It reads the code locally (nothing is uploaded), finds your endpoints, request fields, validation rules and which routes need a login, picks out the OTP flow, and writes a scenario with test data that passes your validators.
+
+```sh
+rguard discover ./my-api                       # NestJS, FastAPI or Express project folder
+rguard discover openapi.yaml                   # an OpenAPI 3 / Swagger 2 file
+rguard discover http://localhost:8000          # a running app: reads /openapi.json, /api-json, /v3/api-docs, ...
+```
+
+```
+Found: fastapi (5 endpoints)
+  GET    /health
+  POST   /api/v1/auth/signup                           {phone, email, password, full_name?, plan?, accept_terms}
+  POST   /api/v1/auth/verify/{user_id}                 {code}
+  GET    /api/v1/users/me                        auth
+  GET    /api/v1/users/{user_id}                 auth
+
+Flow:
+  1. signup                POST /api/v1/auth/signup
+  2. verify OTP            wait for sms code
+  3. verify OTP            POST /api/v1/auth/verify/{user_id}
+  4. authenticated check   GET /api/v1/users/me
+
+Wrote rguard.yaml (target http://localhost:8765). Next:
+  rguard run rguard.yaml --dry-run
+  rguard run rguard.yaml
+```
+
+What it understands:
+
+| | Routes | Request fields and rules | Login required |
+|---|---|---|---|
+| **NestJS** | `@Controller` + `@Get/@Post/...`, `setGlobalPrefix` | DTO classes with class-validator (`@IsEmail`, `@IsPhoneNumber`, `@Length`, `@Matches`, `@IsEnum`, ...), `@ApiProperty({ example })`, `PartialType/PickType/OmitType`, nested DTOs | `@UseGuards(...)` on the method or class, global `APP_GUARD`, `@Public()` |
+| **FastAPI** | `@router.post(...)`, `APIRouter(prefix=...)`, `include_router(..., prefix=...)` across files | Pydantic models (`Field`, `constr`, `Annotated`, `Literal`, `Optional`, enums, inheritance), `Form(...)`, `Query(...)` | `Depends(get_current_user)` and similar, router `dependencies=[...]` |
+| **Express** | `app.get/post(...)`, `Router()`, `app.use('/prefix', router)` across files, `router.route()` | zod, Joi and express-validator schemas, `req.body` usage in the handler (also in controller files) | auth middleware on the route, the mount, or `router.use(auth)` |
+| **OpenAPI / Swagger** | `paths`, `servers` / `basePath` | JSON Schema with `$ref`, `allOf`, `enum`, lengths, patterns, examples | `security` |
+
+Test data: phone, email and code fields use `{{phone}}`, `{{email}}` and `{{otp}}`; usernames are unique per user; passwords are strong; other fields get values that satisfy their type, format, enum, length, range, simple patterns and examples. Optional fields are left out unless they look identity-related. IDs returned by signup (`userId`, ...) are passed on to later steps, and the token from the verify response is used for the authenticated check.
+
+When the guess is wrong, pick the endpoints yourself: `--signup "POST /auth/register" --send-otp "POST /auth/otp" --verify "POST /auth/otp/verify" --me "GET /users/me"`. `--json` prints everything that was found, for tooling. The file it writes is a normal scenario: edit it freely.
 
 ## Example: 500 parallel signups from your own test code (Python)
 

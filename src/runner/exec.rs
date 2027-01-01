@@ -25,6 +25,8 @@ pub struct Shared {
     pub client: reqwest::Client,
     pub run_id: String,
     pub allow_hosts: Vec<String>,
+    /// Shared request-rate limit (`rate:`), if any.
+    pub limiter: Option<super::limits::RateLimiter>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -106,6 +108,13 @@ pub async fn run_flow(sh: &Shared, ident: Identity) -> FlowResult {
     let mut ok = true;
 
     for (i, step) in sh.scenario.steps.iter().enumerate() {
+        // Wait for a rate-limit slot before timing, so throttling does not
+        // show up as app latency.
+        if step.kind() == StepKind::Request
+            && let Some(l) = &sh.limiter
+        {
+            l.acquire().await;
+        }
         let t0 = Instant::now();
         let result = match step.kind() {
             StepKind::Request => flow.request(step, step.request.as_ref().expect("validated")).await,
@@ -247,10 +256,14 @@ impl Flow<'_> {
         }
 
         // Extraction.
+        // `a|b|c` tries each alternative in turn; a trailing `?` makes the
+        // value optional (unset becomes an empty string instead of a failure).
         for (var, expr) in &step.extract {
-            let value = self.eval(expr, status, &headers, &body, json.as_ref());
+            let (alternatives, optional) = super::scenario::split_extract(expr);
+            let value = alternatives.iter().find_map(|e| self.eval(e, status, &headers, &body, json.as_ref()));
             match value {
                 Some(v) => self.vars.set(var.clone(), v),
+                None if optional => self.vars.set(var.clone(), Value::Null),
                 None => return Err(fail(format!("could not extract `{var}` from {expr}"))),
             }
         }

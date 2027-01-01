@@ -1,5 +1,7 @@
 # R-Guard
 
+[![CI](https://github.com/Temake/R-Guard/actions/workflows/ci.yml/badge.svg)](https://github.com/Temake/R-Guard/actions/workflows/ci.yml)
+
 A local catcher for one-time codes (OTP) sent by SMS and email, built for **bulk testing** of apps and APIs that log users in with codes.
 
 - Creates **N fictional phone numbers and emails at once** (a *run*), one per simulated user.
@@ -11,6 +13,8 @@ A local catcher for one-time codes (OTP) sent by SMS and email, built for **bulk
 > Status: phase A (message catcher), phase B (`rguard run`, bulk scenario runner) and phase C (`rguard discover`, writes scenarios from your NestJS / FastAPI / Express code or OpenAPI spec).
 
 ## Run it
+
+Prebuilt binaries for Linux, Windows and macOS are attached to each [release](https://github.com/Temake/R-Guard/releases), and to every CI run under **Artifacts** (Actions → Builds). Or build from source:
 
 ```sh
 cargo run --release --bin rguard
